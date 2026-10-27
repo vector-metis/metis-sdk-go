@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.7
+
+- 增加 `ListCapabilities` 和 `ReadSkillFile`，读取当前 service 可见的 MCP/Skill 目录与文件。
+- 增加 `CallPlatformMCPTool`，统一调用平台 MCP 的 `search`、`describe`、`call_tool` 和 `read_skill_file`。
+- Runtime capability 的 ID、文件大小和其它原始 `int64/uint64` 字段继续按 ProtoJSON 字符串处理。
+
 ## 0.4.5
 
 - 将 Runtime Config 原始 protobuf `int64/uint64` 字段统一按字符串处理。

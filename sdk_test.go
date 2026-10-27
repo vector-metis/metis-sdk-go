@@ -99,6 +99,50 @@ func TestRuntimeConfigKeepsProto64BitFieldsAsStrings(t *testing.T) {
 	}
 }
 
+func TestRuntimeCapabilitiesSkillFilesAndPlatformMCP(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Header.Get("Authorization") != "Bearer app-token" {
+			t.Fatalf("authorization = %q", request.Header.Get("Authorization"))
+		}
+		switch request.URL.Path {
+		case "/api/runtime/v1/capabilities":
+			if request.URL.Query().Get("app_id") != "caller-a7x2m" {
+				t.Fatalf("app_id = %q", request.URL.Query().Get("app_id"))
+			}
+			_, _ = writer.Write([]byte(`{"capabilities":[{"id":"640409671307362374","kind":"skill","key":"app-a7x2m/guide","name":"guide","version":"1.2.3","files":[{"path":"SKILL.md","size":"9007199254740993","sha256":"abc","mediaType":"text/markdown"}]}]}`))
+		case "/api/runtime/v1/skill-files":
+			if request.URL.Query().Get("skill_key") != "app-a7x2m/guide" || request.URL.Query().Get("path") != "SKILL.md" {
+				t.Fatalf("skill query = %s", request.URL.RawQuery)
+			}
+			_, _ = writer.Write([]byte(`{"file":{"path":"SKILL.md","size":"9007199254740993","sha256":"abc","mediaType":"text/markdown"},"body":"aGVsbG8="}`))
+		case "/mcp/v1/platform":
+			if request.Method != http.MethodPost || request.Header.Get("Mcp-Method") != "tools/call" || request.Header.Get("Mcp-Name") != "search" {
+				t.Fatalf("MCP headers = %s %q %q", request.Method, request.Header.Get("Mcp-Method"), request.Header.Get("Mcp-Name"))
+			}
+			_, _ = writer.Write([]byte(`{"jsonrpc":"2.0","id":"metis-sdk-1","result":{"content":[{"type":"text","text":"ok"}]}}`))
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	client, err := New(Config{PlatformEndpoint: server.URL, AppID: "caller-a7x2m", AppToken: "app-token", ServiceName: "web", CacheTTL: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	capabilities, err := client.ListCapabilities(context.Background(), false)
+	if err != nil || len(capabilities) != 1 || capabilities[0].ID != "640409671307362374" || capabilities[0].Files[0].Size != "9007199254740993" {
+		t.Fatalf("capabilities = %#v, err = %v", capabilities, err)
+	}
+	content, err := client.ReadSkillFile(context.Background(), "app-a7x2m/guide", "SKILL.md", false)
+	if err != nil || string(content.Body) != "hello" || content.File.Size != "9007199254740993" {
+		t.Fatalf("skill file = %#v, err = %v", content, err)
+	}
+	result, err := client.CallPlatformMCPTool(context.Background(), "search", map[string]any{"query": "guide"})
+	if err != nil || !strings.Contains(string(result), `"content"`) {
+		t.Fatalf("platform MCP result = %s, err = %v", result, err)
+	}
+}
+
 func TestClientDoesNotCacheFailures(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {

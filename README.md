@@ -74,6 +74,27 @@ request, _ = model.NewRequest(ctx, http.MethodPost, "/v1/embeddings", body, meti
 依赖结果包含 `RequestedVersion`、`ResolvedVersion`、`PackageSHA256`、`Direct`、`Available` 和
 `ResolutionError`，分别表示原始约束、平台锁定版本、MPK 摘要、直接/传递关系、当前可用性和诊断原因。
 
+应用可以读取当前 service 可见的 MCP/Skill，并按需获取 Skill 文件：
+
+```go
+capabilities, err := client.ListCapabilities(ctx, false)
+if err != nil { log.Fatal(err) }
+for _, capability := range capabilities {
+	log.Printf("%s: %s %s", capability.Kind, capability.Key, capability.Version)
+}
+file, err := client.ReadSkillFile(ctx, "my-app/guide", "SKILL.md", false)
+if err != nil { log.Fatal(err) }
+log.Printf("%s (%s bytes): %s", file.File.Path, file.File.Size, file.Body)
+
+result, err := client.CallPlatformMCPTool(ctx, "search", map[string]any{"query": "guide"})
+if err != nil { log.Fatal(err) }
+log.Printf("platform MCP result: %s", result)
+```
+
+`CallPlatformMCPTool` 返回工具的 JSON 结果，平台负责统一认证、可见性和审计；应用不需要
+自行拼接 MCP JSON-RPC。`RuntimeCapability.ID`、`RuntimeSkillFile.Size` 等原始 protobuf
+`int64/uint64` 字段保持十进制字符串，SDK 不将它们转换成 `int`。
+
 ## 开发
 
 ```bash

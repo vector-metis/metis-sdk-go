@@ -1,6 +1,7 @@
 package metis
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -164,6 +165,51 @@ type RuntimeConfigSnapshot struct {
 		Tenant   map[string]any            `json:"tenant"`
 		Features map[string]any            `json:"features"`
 	} `json:"config"`
+}
+
+// RuntimeCapability 是当前应用和 service 可见的 MCP/Skill 目录投影。
+// ID 及 SkillFile.Size 的原始 protobuf 类型为 int64；ProtoJSON 与 SDK
+// 均保持十进制字符串，避免跨语言解析时丢失精度。
+type RuntimeCapability struct {
+	ID              string             `json:"id"`
+	Kind            string             `json:"kind"`
+	Key             string             `json:"key"`
+	Name            string             `json:"name"`
+	Description     string             `json:"description"`
+	Source          string             `json:"source"`
+	Version         string             `json:"version"`
+	Digest          string             `json:"digest"`
+	Endpoint        string             `json:"endpoint"`
+	Path            string             `json:"path"`
+	Transport       string             `json:"transport"`
+	ProtocolVersion string             `json:"protocolVersion"`
+	Scope           string             `json:"scope"`
+	Restricted      bool               `json:"restricted"`
+	Status          string             `json:"status"`
+	Files           []RuntimeSkillFile `json:"files"`
+}
+
+// RuntimeSkillFile 是 Skill 文件的非敏感清单和摘要。
+type RuntimeSkillFile struct {
+	Path      string `json:"path"`
+	Size      string `json:"size"`
+	SHA256    string `json:"sha256"`
+	MediaType string `json:"mediaType"`
+}
+
+// RuntimeSkillFileContent 是按需读取的 Skill 文件正文。
+type RuntimeSkillFileContent struct {
+	File RuntimeSkillFile
+	Body []byte
+}
+
+// PlatformMCPResponse 是平台 MCP tools/call 的 JSON-RPC 结果。
+// Result 保留为 JSON，便于 search、describe、call_tool 和 read_skill_file
+// 在不重复维护四份动态 Schema 的情况下继续演进。
+type PlatformMCPResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  json.RawMessage `json:"result"`
 }
 
 // ModelAttribution 描述一次模型调用的最终用户归因，不参与插槽授权。
@@ -409,6 +455,106 @@ func (client *Client) RuntimeConfig(ctx context.Context, refresh bool) (RuntimeC
 	return response, nil
 }
 
+// ListCapabilities 列出当前 service 可见的 MCP 和 Skill。
+// 返回结果使用与平台 Runtime API 相同的身份、租户、安装关系和状态判定；
+// refresh=true 时跳过 SDK 的成功响应缓存。
+func (client *Client) ListCapabilities(ctx context.Context, refresh bool) ([]RuntimeCapability, error) {
+	requestPath := "/api/runtime/v1/capabilities?" + url.Values{"app_id": []string{client.appID}}.Encode()
+	var response struct {
+		Capabilities []RuntimeCapability `json:"capabilities"`
+	}
+	if err := client.get(ctx, requestPath, refresh, &response); err != nil {
+		return nil, err
+	}
+	return response.Capabilities, nil
+}
+
+// ReadSkillFile 按当前启用版本的摘要清单读取 Skill 文件正文。
+// skillKey 必须是 ListCapabilities 返回的稳定 key；path 可以是清单中的相对路径。
+func (client *Client) ReadSkillFile(ctx context.Context, skillKey, path string, refresh bool) (RuntimeSkillFileContent, error) {
+	if strings.TrimSpace(skillKey) == "" || strings.TrimSpace(path) == "" {
+		return RuntimeSkillFileContent{}, fmt.Errorf("%w: skill key and path are required", ErrInvalidConfig)
+	}
+	query := url.Values{"app_id": []string{client.appID}, "skill_key": []string{skillKey}, "path": []string{path}}
+	requestPath := "/api/runtime/v1/skill-files?" + query.Encode()
+	var response struct {
+		File RuntimeSkillFile `json:"file"`
+		Body []byte           `json:"body"`
+	}
+	if err := client.get(ctx, requestPath, refresh, &response); err != nil {
+		return RuntimeSkillFileContent{}, err
+	}
+	return RuntimeSkillFileContent{File: response.File, Body: response.Body}, nil
+}
+
+// CallPlatformMCPTool 调用平台 MCP 的 tools/call。
+// Result 保留为 JSON 原文，调用方可按工具 search、describe、call_tool 或
+// read_skill_file 的返回结构解析；SDK 统一负责 Bearer、JSON-RPC 和错误语义。
+func (client *Client) CallPlatformMCPTool(ctx context.Context, name string, arguments any) (json.RawMessage, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("%w: platform MCP tool name is required", ErrInvalidConfig)
+	}
+	if arguments == nil {
+		arguments = map[string]any{}
+	}
+	payload := struct {
+		JSONRPC string `json:"jsonrpc"`
+		ID      string `json:"id"`
+		Method  string `json:"method"`
+		Params  struct {
+			Name      string `json:"name"`
+			Arguments any    `json:"arguments"`
+		} `json:"params"`
+	}{JSONRPC: "2.0", ID: "metis-sdk-1", Method: "tools/call"}
+	payload.Params.Name, payload.Params.Arguments = name, arguments
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("%w: platform MCP arguments cannot be encoded: %v", ErrInvalidConfig, err)
+	}
+	requestURL := *client.endpoint
+	requestURL.Path = strings.TrimRight(client.endpoint.Path, "/") + "/mcp/v1/platform"
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL.String(), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+client.token)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("MCP-Protocol-Version", "2026-07-28")
+	request.Header.Set("Mcp-Method", "tools/call")
+	request.Header.Set("Mcp-Name", name)
+	response, err := client.http.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(response.Body, 16<<20))
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, &APIError{Status: response.StatusCode, Reason: "MCP_UPSTREAM_FAILURE", Message: strings.TrimSpace(string(data))}
+	}
+	var envelope struct {
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		return nil, &APIError{Status: http.StatusBadGateway, Reason: "MCP_INVALID_RESPONSE", Message: "platform MCP response is invalid"}
+	}
+	if envelope.Error != nil {
+		return nil, &APIError{Status: http.StatusBadGateway, Reason: "MCP_ERROR", Message: envelope.Error.Message}
+	}
+	if len(envelope.Result) == 0 {
+		return nil, &APIError{Status: http.StatusBadGateway, Reason: "MCP_INVALID_RESPONSE", Message: "platform MCP result is missing"}
+	}
+	return append(json.RawMessage(nil), envelope.Result...), nil
+}
+
 func (client *Client) parseModelSlot(slot string) (ModelConfig, bool, error) {
 	parts := strings.Split(slot, ".")
 	if len(parts) != 2 || (parts[0] != "llm" && parts[0] != "embedding" && parts[0] != "rerank") || !asciiDigits(parts[1]) {
@@ -606,7 +752,12 @@ func (client *Client) getWithHeaders(ctx context.Context, path string, refresh b
 		}
 	}
 	requestURL := *client.endpoint
-	requestURL.Path = strings.TrimRight(client.endpoint.Path, "/") + path
+	parsedPath, parseErr := url.Parse(path)
+	if parseErr != nil || parsedPath.IsAbs() || parsedPath.Host != "" {
+		return fmt.Errorf("%w: runtime path is invalid", ErrInvalidConfig)
+	}
+	requestURL.Path = strings.TrimRight(client.endpoint.Path, "/") + parsedPath.Path
+	requestURL.RawQuery = parsedPath.RawQuery
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL.String(), nil)
 	if err != nil {
 		return err

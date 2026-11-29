@@ -5,7 +5,7 @@ Metis 应用后端 SDK。它读取平台注入的统一应用身份，访问 Run
 ## 安装
 
 ```bash
-go get github.com/vector-metis/metis-sdk-go@v0.1.0
+go get github.com/vector-metis/metis-sdk-go@v0.5.0
 ```
 
 ```go
@@ -94,6 +94,21 @@ log.Printf("platform MCP result: %s", result)
 `CallPlatformMCPTool` 返回工具的 JSON 结果，平台负责统一认证、可见性和审计；应用不需要
 自行拼接 MCP JSON-RPC。`RuntimeCapability.ID`、`RuntimeSkillFile.Size` 等原始 protobuf
 `int64/uint64` 字段保持十进制字符串，SDK 不将它们转换成 `int`。
+
+## 平台登录
+
+浏览器端用浏览器 SDK 的 `Metis.auth.login()` 取得身份令牌后交给后端。后端校验令牌，再按需读取用户资料，然后建立应用自己的会话：
+
+```go
+claims, err := client.VerifyIdentityToken(ctx, token)
+if err != nil { return err } // 令牌无效或过期时为 Status 401 的 *metis.APIError
+if claims.Nonce != expectedNonce { return errors.New("nonce mismatch") }
+user, err := client.GetUser(ctx, claims.UserID, claims.TenantID)
+if err != nil { return err } // 用户已停用或无权使用本应用时为 Status 404
+log.Printf("%s (%s) %s", user.Name, user.Department, user.Role)
+```
+
+令牌 5 分钟有效，平台不记录是否使用过；请由后端生成 `nonce` 交给前端传入 `login({ nonce })`，校验后比对。应用会话的有效期和退出由应用自己管理。`UserID`、`TenantID` 是十进制字符串。
 
 ## 开发
 

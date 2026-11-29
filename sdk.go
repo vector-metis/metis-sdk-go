@@ -78,6 +78,34 @@ type ServiceEndpoint struct {
 	Available    bool   `json:"available"`
 }
 
+// IdentityClaims 是平台校验通过的身份令牌内容。浏览器 SDK 的 Metis.auth.login()
+// 取得令牌后交给应用后端校验，应用据此建立并自行管理自己的会话。
+// UserID、TenantID 是 protobuf int64，按 ProtoJSON 以十进制字符串返回。
+type IdentityClaims struct {
+	UserID    string `json:"userId"`
+	TenantID  string `json:"tenantId"`
+	Role      string `json:"role"`
+	Name      string `json:"name"`
+	Email     string `json:"email"`
+	Nonce     string `json:"nonce"`
+	IssuedAt  string `json:"issuedAt"`
+	ExpiresAt string `json:"expiresAt"`
+	TokenID   string `json:"tokenId"`
+}
+
+// User 是可使用本应用的平台用户当前资料及其在指定租户中的角色。
+type User struct {
+	UserID         string `json:"userId"`
+	TenantID       string `json:"tenantId"`
+	Role           string `json:"role"`
+	Name           string `json:"name"`
+	Email          string `json:"email"`
+	AvatarURL      string `json:"avatarUrl"`
+	Phone          string `json:"phone"`
+	Department     string `json:"department"`
+	EmployeeNumber string `json:"employeeNumber"`
+}
+
 // RequestContext 是平台入口覆盖写入的可信调用上下文。
 type RequestContext struct {
 	TenantID    string
@@ -487,6 +515,30 @@ func (client *Client) ReadSkillFile(ctx context.Context, skillKey, path string, 
 	return RuntimeSkillFileContent{File: response.File, Body: response.Body}, nil
 }
 
+// VerifyIdentityToken 校验浏览器 SDK 取得的身份令牌：签名、受众（本应用）和有效期由平台检查。
+// 平台不记录令牌是否使用过，应用应比对 Nonce 防止重放。令牌无效时返回 Status 为 401 的 APIError。
+func (client *Client) VerifyIdentityToken(ctx context.Context, token string) (IdentityClaims, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return IdentityClaims{}, fmt.Errorf("%w: identity token is required", ErrInvalidConfig)
+	}
+	var claims IdentityClaims
+	err := client.post(ctx, client.runtimePath("identity-token", "verify"), map[string]string{"token": token}, &claims)
+	return claims, err
+}
+
+// GetUser 读取在 tenantID 中可使用本应用的用户当前资料。用户不存在、已停用或无权使用时
+// 返回 Status 为 404 的 APIError。结果不缓存。
+func (client *Client) GetUser(ctx context.Context, userID, tenantID string) (User, error) {
+	userID, tenantID = strings.TrimSpace(userID), strings.TrimSpace(tenantID)
+	if !asciiDigits(userID) || !asciiDigits(tenantID) {
+		return User{}, fmt.Errorf("%w: user and tenant IDs must be decimal strings", ErrInvalidConfig)
+	}
+	var user User
+	err := client.get(ctx, client.runtimePath("users", userID)+"?tenant_id="+url.QueryEscape(tenantID), true, &user)
+	return user, err
+}
+
 // CallPlatformMCPTool 调用平台 MCP 的 tools/call。
 // Result 保留为 JSON 原文，调用方可按工具 search、describe、call_tool 或
 // read_skill_file 的返回结构解析；SDK 统一负责 Bearer、JSON-RPC 和错误语义。
@@ -738,6 +790,52 @@ func (client *Client) absolutePath(basePath, requestPath string) (string, error)
 	return copy.String(), nil
 }
 
+// post 以 JSON 发送 Runtime 写请求；结果不缓存。
+func (client *Client) post(ctx context.Context, path string, payload, target any) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("%w: runtime request cannot be encoded: %v", ErrInvalidConfig, err)
+	}
+	requestURL := *client.endpoint
+	requestURL.Path = strings.TrimRight(client.endpoint.Path, "/") + path
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL.String(), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	_, err = client.do(request, target)
+	return err
+}
+
+// do 携带应用令牌发送请求，并把非 2xx 响应统一转换为 APIError。
+func (client *Client) do(request *http.Request, target any) ([]byte, error) {
+	request.Header.Set("Authorization", "Bearer "+client.token)
+	response, err := client.http.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(response.Body, 2<<20))
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		var payload struct{ Reason, Message string }
+		_ = json.Unmarshal(data, &payload)
+		if payload.Reason == "" {
+			payload.Reason = "UPSTREAM_FAILURE"
+		}
+		if payload.Message == "" {
+			payload.Message = "runtime request failed"
+		}
+		return nil, &APIError{Status: response.StatusCode, Reason: payload.Reason, Message: payload.Message}
+	}
+	if err := json.Unmarshal(data, target); err != nil {
+		return nil, &APIError{Status: http.StatusBadGateway, Reason: "UPSTREAM_FAILURE", Message: "runtime response is invalid"}
+	}
+	return data, nil
+}
+
 func (client *Client) get(ctx context.Context, path string, refresh bool, target any) error {
 	return client.getWithHeaders(ctx, path, refresh, target, nil)
 }
@@ -762,32 +860,12 @@ func (client *Client) getWithHeaders(ctx context.Context, path string, refresh b
 	if err != nil {
 		return err
 	}
-	request.Header.Set("Authorization", "Bearer "+client.token)
 	for name, value := range headers {
 		request.Header.Set(name, value)
 	}
-	response, err := client.http.Do(request)
+	data, err := client.do(request, target)
 	if err != nil {
 		return err
-	}
-	defer response.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(response.Body, 2<<20))
-	if err != nil {
-		return err
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		var payload struct{ Reason, Message string }
-		_ = json.Unmarshal(data, &payload)
-		if payload.Reason == "" {
-			payload.Reason = "UPSTREAM_FAILURE"
-		}
-		if payload.Message == "" {
-			payload.Message = "runtime request failed"
-		}
-		return &APIError{Status: response.StatusCode, Reason: payload.Reason, Message: payload.Message}
-	}
-	if err := json.Unmarshal(data, target); err != nil {
-		return &APIError{Status: http.StatusBadGateway, Reason: "UPSTREAM_FAILURE", Message: "runtime response is invalid"}
 	}
 	if client.ttl > 0 {
 		client.mu.Lock()

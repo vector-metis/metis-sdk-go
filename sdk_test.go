@@ -348,3 +348,60 @@ func TestClientRejectsInvalidCapabilityConfiguration(t *testing.T) {
 		t.Fatalf("ObjectStorage() error = %v, want invalid config", err)
 	}
 }
+
+func TestVerifyIdentityTokenAndGetUser(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Header.Get("Authorization") != "Bearer token" {
+			t.Errorf("authorization = %q", request.Header.Get("Authorization"))
+		}
+		switch {
+		case request.Method == http.MethodPost && request.URL.Path == "/api/runtime/v1/apps/caller-a7x2m/identity-token/verify":
+			var body struct{ Token string }
+			_ = json.NewDecoder(request.Body).Decode(&body)
+			if body.Token == "expired" {
+				writer.WriteHeader(http.StatusUnauthorized)
+				_, _ = writer.Write([]byte(`{"reason":"UNAUTHORIZED","message":"app identity token is invalid"}`))
+				return
+			}
+			_, _ = writer.Write([]byte(`{"userId":"9007199254740993","tenantId":"7","role":"member","name":"张三","email":"a@example.test","nonce":"n-1","issuedAt":"2026-11-29T08:00:00Z","expiresAt":"2026-11-29T08:05:00Z","tokenId":"jti"}`))
+		case request.Method == http.MethodGet && request.URL.Path == "/api/runtime/v1/apps/caller-a7x2m/users/8" && request.URL.Query().Get("tenant_id") == "7":
+			_, _ = writer.Write([]byte(`{"userId":"8","tenantId":"7","role":"member","name":"张三","avatarUrl":"/avatars/8.png","department":"研发","employeeNumber":"E8"}`))
+		default:
+			writer.WriteHeader(http.StatusNotFound)
+			_, _ = writer.Write([]byte(`{"reason":"NOT_FOUND","message":"application user was not found"}`))
+		}
+	}))
+	defer server.Close()
+	client, err := New(Config{PlatformEndpoint: server.URL, AppID: "caller-a7x2m", AppToken: "token", Environment: map[string]string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	claims, err := client.VerifyIdentityToken(ctx, "signed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claims.UserID != "9007199254740993" || claims.TenantID != "7" || claims.Name != "张三" || claims.Nonce != "n-1" || claims.TokenID != "jti" {
+		t.Fatalf("claims = %+v", claims)
+	}
+	var apiErr *APIError
+	if _, err := client.VerifyIdentityToken(ctx, "expired"); !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized {
+		t.Fatalf("expired token error = %v", err)
+	}
+	if _, err := client.VerifyIdentityToken(ctx, " "); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("empty token error = %v", err)
+	}
+	user, err := client.GetUser(ctx, "8", "7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user.Name != "张三" || user.AvatarURL != "/avatars/8.png" || user.Department != "研发" || user.EmployeeNumber != "E8" || user.Role != "member" {
+		t.Fatalf("user = %+v", user)
+	}
+	if _, err := client.GetUser(ctx, "9", "7"); !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+		t.Fatalf("missing user error = %v", err)
+	}
+	if _, err := client.GetUser(ctx, "8", "x"); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("invalid tenant error = %v", err)
+	}
+}

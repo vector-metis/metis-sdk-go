@@ -110,6 +110,19 @@ log.Printf("%s (%s) %s", user.Name, user.Department, user.Role)
 
 令牌 5 分钟有效，平台不记录是否使用过；请由后端生成 `nonce` 交给前端传入 `login({ nonce })`，校验后比对。应用会话的有效期和退出由应用自己管理。`UserID`、`TenantID` 是十进制字符串。
 
+## 权限与组织
+
+应用在 manifest 中声明 `permissions` 后，后端读取用户权限并在本地判断数据授权：
+
+```go
+access, err := client.Access(ctx, userID, tenantID, false) // 缓存 30 秒；敏感操作前传 true
+if !metis.Can(access, "ticket.export") { return errForbidden }
+if !metis.ScopeAllows(metis.Scope(access, "ticket.view"), ticket.OwnerUserID, ticket.OwnerOrgID, userID) { return errForbidden }
+level := metis.HighestLevel(grants, access.Principals, []string{"read", "edit", "manage"}, time.Now())
+```
+
+声明 `permissions.directory` 后可读取组织目录：`Organizations`、`OrganizationMembers`、`Groups`、`GroupMembers`、`SearchDirectory`、`Leads`、`Subordinates`、`Describe` 和 `DirectoryEvents`。保存浏览器弹窗返回的授权前，用 `Describe` 确认主体属于本租户。
+
 ## 开发
 
 ```bash

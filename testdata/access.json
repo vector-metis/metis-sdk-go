@@ -1,0 +1,96 @@
+{
+  "description": "ADR-0094 应用权限判断函数的统一用例。平台、Go/Python/Rust/TypeScript 后端 SDK 与浏览器 SDK 必须全部通过。ID 均为十进制字符串，时间为 RFC 3339。",
+  "access": {
+    "userId": "84",
+    "tenantId": "42",
+    "permissions": ["ticket.assign", "ticket.export", "ticket.view"],
+    "scopes": {
+      "ticket.view": {"all": false, "self": false, "orgIds": ["12", "15", "16"], "allExceptOrgIds": []},
+      "ticket.assign": {"all": false, "self": true, "orgIds": [], "allExceptOrgIds": []}
+    },
+    "principals": ["user:84", "org:12", "org:12/*", "org:3/*", "org:1/*", "group:5", "tenant", "role:901"],
+    "revision": "1834"
+  },
+  "can": [
+    {"name": "拥有的权限点", "key": "ticket.export", "expected": true},
+    {"name": "没有的权限点", "key": "settings.manage", "expected": false},
+    {"name": "区分大小写", "key": "Ticket.export", "expected": false},
+    {"name": "空键", "key": "", "expected": false}
+  ],
+  "scope": [
+    {"name": "组织集合", "key": "ticket.view", "expected": {"all": false, "self": false, "orgIds": ["12", "15", "16"], "allExceptOrgIds": []}},
+    {"name": "本人", "key": "ticket.assign", "expected": {"all": false, "self": true, "orgIds": [], "allExceptOrgIds": []}},
+    {"name": "拥有但不是数据范围权限点", "key": "ticket.export", "expected": {"all": false, "self": false, "orgIds": [], "allExceptOrgIds": []}},
+    {"name": "没有的权限点", "key": "ticket.delete", "expected": {"all": false, "self": false, "orgIds": [], "allExceptOrgIds": []}}
+  ],
+  "scopeAllows": [
+    {"name": "全部数据", "scope": {"all": true, "self": false, "orgIds": [], "allExceptOrgIds": []}, "ownerUserId": "7", "ownerOrgId": "99", "userId": "84", "expected": true},
+    {"name": "全部数据含无归属", "scope": {"all": true, "self": false, "orgIds": [], "allExceptOrgIds": []}, "ownerUserId": "", "ownerOrgId": "", "userId": "84", "expected": true},
+    {"name": "全部减排除：被排除组织", "scope": {"all": true, "self": false, "orgIds": [], "allExceptOrgIds": ["30", "31"]}, "ownerUserId": "7", "ownerOrgId": "31", "userId": "84", "expected": false},
+    {"name": "全部减排除：其它组织", "scope": {"all": true, "self": false, "orgIds": [], "allExceptOrgIds": ["30", "31"]}, "ownerUserId": "7", "ownerOrgId": "12", "userId": "84", "expected": true},
+    {"name": "全部减排除：无归属组织仍可见", "scope": {"all": true, "self": false, "orgIds": [], "allExceptOrgIds": ["30"]}, "ownerUserId": "7", "ownerOrgId": "0", "userId": "84", "expected": true},
+    {"name": "全部减排除：本人的数据始终可见", "scope": {"all": true, "self": true, "orgIds": [], "allExceptOrgIds": ["30"]}, "ownerUserId": "84", "ownerOrgId": "30", "userId": "84", "expected": true},
+    {"name": "本人：归属本人", "scope": {"all": false, "self": true, "orgIds": [], "allExceptOrgIds": []}, "ownerUserId": "84", "ownerOrgId": "99", "userId": "84", "expected": true},
+    {"name": "本人：归属他人", "scope": {"all": false, "self": true, "orgIds": [], "allExceptOrgIds": []}, "ownerUserId": "85", "ownerOrgId": "99", "userId": "84", "expected": false},
+    {"name": "本人：没有归属用户", "scope": {"all": false, "self": true, "orgIds": [], "allExceptOrgIds": []}, "ownerUserId": "", "ownerOrgId": "", "userId": "84", "expected": false},
+    {"name": "组织集合：命中", "scope": {"all": false, "self": false, "orgIds": ["12", "15"], "allExceptOrgIds": []}, "ownerUserId": "7", "ownerOrgId": "15", "userId": "84", "expected": true},
+    {"name": "组织集合：未命中", "scope": {"all": false, "self": false, "orgIds": ["12", "15"], "allExceptOrgIds": []}, "ownerUserId": "7", "ownerOrgId": "16", "userId": "84", "expected": false},
+    {"name": "组织集合：无归属组织", "scope": {"all": false, "self": false, "orgIds": ["12"], "allExceptOrgIds": []}, "ownerUserId": "7", "ownerOrgId": "", "userId": "84", "expected": false},
+    {"name": "本人与组织并集", "scope": {"all": false, "self": true, "orgIds": ["12"], "allExceptOrgIds": []}, "ownerUserId": "84", "ownerOrgId": "77", "userId": "84", "expected": true},
+    {"name": "空范围", "scope": {"all": false, "self": false, "orgIds": [], "allExceptOrgIds": []}, "ownerUserId": "84", "ownerOrgId": "12", "userId": "84", "expected": false}
+  ],
+  "grantMatches": [
+    {"name": "主体命中", "grant": {"principal": "org:12/*", "level": "read"}, "now": "2026-12-01T00:00:00Z", "expected": true},
+    {"name": "主体未命中", "grant": {"principal": "org:20/*", "level": "read"}, "now": "2026-12-01T00:00:00Z", "expected": false},
+    {"name": "直接组织写法不等于含下级写法", "grant": {"principal": "org:3", "level": "read"}, "now": "2026-12-01T00:00:00Z", "expected": false},
+    {"name": "全员", "grant": {"principal": "tenant", "level": "read"}, "now": "2026-12-01T00:00:00Z", "expected": true},
+    {"name": "排除命中", "grant": {"principal": "tenant", "level": "read", "except": ["org:30/*", "group:5"]}, "now": "2026-12-01T00:00:00Z", "expected": false},
+    {"name": "排除未命中", "grant": {"principal": "org:1/*", "level": "read", "except": ["group:7", "user:51"]}, "now": "2026-12-01T00:00:00Z", "expected": true},
+    {"name": "未过期", "grant": {"principal": "user:84", "level": "edit", "expiresAt": "2027-01-01T00:00:00Z"}, "now": "2026-12-01T00:00:00Z", "expected": true},
+    {"name": "恰好到期视为过期", "grant": {"principal": "user:84", "level": "edit", "expiresAt": "2026-12-01T00:00:00Z"}, "now": "2026-12-01T00:00:00Z", "expected": false},
+    {"name": "已过期", "grant": {"principal": "user:84", "level": "edit", "expiresAt": "2026-11-01T00:00:00Z"}, "now": "2026-12-01T00:00:00Z", "expected": false},
+    {"name": "角色主体", "grant": {"principal": "role:901", "level": "manage"}, "now": "2026-12-01T00:00:00Z", "expected": true}
+  ],
+  "highestLevel": [
+    {"name": "取最高级别", "levels": ["read", "edit", "manage"], "now": "2026-12-01T00:00:00Z", "grants": [
+      {"principal": "org:12/*", "level": "read"}, {"principal": "user:84", "level": "edit"}, {"principal": "group:7", "level": "manage"}], "expected": "edit"},
+    {"name": "排除只作用于所属授权", "levels": ["read", "edit", "manage"], "now": "2026-12-01T00:00:00Z", "grants": [
+      {"principal": "tenant", "level": "manage", "except": ["user:84"]}, {"principal": "org:12", "level": "read"}], "expected": "read"},
+    {"name": "过期授权不计入", "levels": ["read", "edit", "manage"], "now": "2026-12-01T00:00:00Z", "grants": [
+      {"principal": "user:84", "level": "manage", "expiresAt": "2026-11-30T23:59:59Z"}, {"principal": "tenant", "level": "read"}], "expected": "read"},
+    {"name": "未知级别忽略", "levels": ["read", "edit"], "now": "2026-12-01T00:00:00Z", "grants": [
+      {"principal": "user:84", "level": "owner"}, {"principal": "tenant", "level": "read"}], "expected": "read"},
+    {"name": "没有命中", "levels": ["read", "edit"], "now": "2026-12-01T00:00:00Z", "grants": [
+      {"principal": "user:51", "level": "edit"}], "expected": ""},
+    {"name": "没有授权", "levels": ["read"], "now": "2026-12-01T00:00:00Z", "grants": [], "expected": ""}
+  ],
+  "parsePrincipal": [
+    {"input": "user:84", "valid": true, "type": "user", "id": "84", "includeChildren": false},
+    {"input": "org:12", "valid": true, "type": "org", "id": "12", "includeChildren": false},
+    {"input": "org:12/*", "valid": true, "type": "org", "id": "12", "includeChildren": true},
+    {"input": "group:5", "valid": true, "type": "group", "id": "5", "includeChildren": false},
+    {"input": "role:901", "valid": true, "type": "role", "id": "901", "includeChildren": false},
+    {"input": "tenant", "valid": true, "type": "tenant", "id": "", "includeChildren": false},
+    {"input": "app:wiki-x7a2m", "valid": true, "type": "app", "id": "wiki-x7a2m", "includeChildren": false},
+    {"input": "user:084", "valid": false},
+    {"input": "user:0", "valid": false},
+    {"input": "user:-1", "valid": false},
+    {"input": "user:", "valid": false},
+    {"input": "group:5/*", "valid": false},
+    {"input": "org:12/", "valid": false},
+    {"input": "Tenant", "valid": false},
+    {"input": "tenant:42", "valid": false},
+    {"input": "app:Wiki", "valid": false},
+    {"input": "user:9223372036854775808", "valid": false},
+    {"input": "user:9223372036854775807", "valid": true, "type": "user", "id": "9223372036854775807", "includeChildren": false},
+    {"input": " user:84", "valid": false}
+  ],
+  "validExcept": [
+    {"input": "org:30/*", "expected": true},
+    {"input": "group:7", "expected": true},
+    {"input": "user:84", "expected": true},
+    {"input": "tenant", "expected": false},
+    {"input": "role:901", "expected": false},
+    {"input": "app:wiki-x7a2m", "expected": false}
+  ]
+}

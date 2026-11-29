@@ -46,6 +46,7 @@ type Client struct {
 	service  string
 	mu       sync.Mutex
 	cache    map[string]cacheEntry
+	access   accessCache
 }
 
 type cacheEntry struct {
@@ -104,6 +105,10 @@ type User struct {
 	Phone          string `json:"phone"`
 	Department     string `json:"department"`
 	EmployeeNumber string `json:"employeeNumber"`
+	// Organizations、Groups、Title 是用户在该租户中的组织、用户组和职务（平台 ADR-0094）。
+	Organizations []OrganizationRef `json:"organizations"`
+	Groups        []GroupRef        `json:"groups"`
+	Title         string            `json:"title"`
 }
 
 // RequestContext 是平台入口覆盖写入的可信调用上下文。
